@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Snake Game — Levels & Smooth Animation</title>
+  <style>
+    :root{
+      --bg:#071428; /* deep */
+      --board:#0b1220;
+      --grid:#0b2540;
+      --snake:#6ee7b7;
+      --snake-head:#34d399;
+      --snake-eye:#063b2b;
+      --food:#fb7185;
+      --text:#e6eef8;
+      --ui-bg: rgba(255,255,255,0.03);
+      --accent:#f59e0b;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial}
+    body{background:linear-gradient(180deg,var(--bg),#041124);display:flex;align-items:center;justify-content:center;color:var(--text);padding:18px}
+    .wrap{width:820px;max-width:98vw;padding:16px;border-radius:12px;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));box-shadow:0 10px 40px rgba(2,6,23,0.6)}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+    h1{font-size:18px;margin:0}
+    .controls{display:flex;gap:8px;align-items:center}
+    button{background:#0b2440;border:1px solid rgba(255,255,255,0.04);color:var(--text);padding:8px 12px;border-radius:8px;cursor:pointer}
+    button:hover{opacity:0.95}
+    canvas{display:block;background:linear-gradient(180deg,var(--board),#071428);border-radius:8px;width:100%;height:auto}
+    .info{display:flex;gap:12px;align-items:center;margin-top:10px;flex-wrap:wrap}
+    .chip{background:var(--ui-bg);padding:8px 12px;border-radius:999px;font-weight:700}
+    .level{background:linear-gradient(90deg,var(--accent),#fb7185);padding:6px 10px;border-radius:999px;font-weight:800;color:#082024}
+    .hint{font-size:13px;color:rgba(230,238,248,0.8)}
+    footer{margin-top:10px;font-size:12px;color:rgba(230,238,248,0.65)}
+
+    /* Touch controls */
+    .touch-controls{position:relative;margin-top:12px;height:140px}
+    .dpad{position:absolute;left:50%;transform:translateX(-50%);bottom:0;display:grid;grid-template-areas:' . up . ' 'left down right';grid-template-columns:56px 56px 56px;grid-gap:10px;align-items:center;justify-items:center}
+    .btn-d{width:56px;height:56px;border-radius:12px;background:var(--ui-bg);display:flex;align-items:center;justify-content:center;font-weight:800;user-select:none}
+    .btn-d:active{transform:scale(0.96)}
+    .up{grid-area:up}
+    .down{grid-area:down}
+    .left{grid-area:left}
+    .right{grid-area:right}
+
+    @media(min-width:900px){
+      .touch-controls{display:none}
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Snake — Levels & Smooth Animation</h1>
+      <div class="controls">
+        <button id="btn-pause">Pause</button>
+        <button id="btn-restart">Restart</button>
+        <select id="speed" title="Base speed (ms)">
+          <option value="180">Very Slow</option>
+          <option value="140" selected>Slow</option>
+          <option value="100">Normal</option>
+          <option value="70">Fast</option>
+        </select>
+      </div>
+    </header>
+
+    <canvas id="board" width="720" height="720" aria-label="Snake game board"></canvas>
+
+    <div class="info">
+      <div class="chip">Score: <span id="score">0</span></div>
+      <div class="chip">High Score: <span id="highscore">0</span></div>
+      <div class="level">Level: <span id="level">1</span></div>
+      <div class="hint">Controls: Arrow keys / WASD • Space = Pause • R = Restart • Swipe or on-screen D-pad on mobile</div>
+    </div>
+
+    <div class="touch-controls" aria-hidden="false">
+      <div class="dpad" id="dpad">
+        <div class="btn-d up" data-dir="0,-1">↑</div>
+        <div class="btn-d left" data-dir="-1,0">←</div>
+        <div class="btn-d down" data-dir="0,1">↓</div>
+        <div class="btn-d right" data-dir="1,0">→</div>
+      </div>
+    </div>
+
+    <footer>
+      Tip: The snake starts small and slow. As it grows the speed and level increase — stay smooth and avoid collisions.
+    </footer>
+  </div>
+
+  <script>
+    // --- Canvas + state ---
+    const canvas = document.getElementById('board');
+    const ctx = canvas.getContext('2d');
+
+    // Grid & tiles
+    let gridSize = 24; // size of one tile in px
+    function computeColsRows(){
+      const size = Math.min(720, document.querySelector('.wrap').clientWidth - 24);
+      canvas.width = size;
+      canvas.height = size;
+      cols = Math.floor(canvas.width / gridSize);
+      rows = Math.floor(canvas.height / gridSize);
+    }
+
+    let cols = 0, rows = 0;
+    computeColsRows();
+
+    // Game parameters
+    const baseSpeedSelect = document.getElementById('speed');
+    let baseTickMs = Number(baseSpeedSelect.value) || 140; // will be reduced as snake grows
+    const minTickMs = 50; // fastest
+    const speedIncreasePerSegment = 1.6; // reduces ms per extra segment
+
+    // Snake: start with 3 dots (segments)
+    function makeInitialSnake(){
+      const cx = Math.floor(cols/2);
+      const cy = Math.floor(rows/2);
+      // heading right initially: head at front
+      return [
+        {x:cx+1,y:cy},
+        {x:cx,y:cy},
+        {x:cx-1,y:cy}
+      ];
+    }
+
+    let snake = makeInitialSnake();
+    let dir = {x:1,y:0};
+    let nextDir = null;
+    let food = null;
+    let score = 0;
+    let highscore = Number(localStorage.getItem('snake_highscore') || 0);
+    let running = true;
+
+    // Rendering interpolation
+    // We maintain previous head and next head and progress from 0..1 for smooth frames
+    let prevPositions = JSON.parse(JSON.stringify(snake));
+    let targetPositions = JSON.parse(JSON.stringify(snake));
+    let moveProgress = 1; // 0..1
+
+    // Particles
+    let particles = [];
+
+    // UI refs
+    const scoreEl = document.getElementById('score');
+    const highEl = document.getElementById('highscore');
+    const levelEl = document.getElementById('level');
+    const btnPause = document.getElementById('btn-pause');
+    const btnRestart = document.getElementById('btn-restart');
+
+    highEl.textContent = highscore;
+
+    // Level: based on length or score
+    function computeLevel(){
+      return Math.floor(score/5) + 1;
+    }
+
+    // Place food not on snake
+    function placeFood(){
+      let attempts = 0;
+      while(true){
+        const x = Math.floor(Math.random()*cols);
+        const y = Math.floor(Math.random()*rows);
+        if(!snake.some(s => s.x===x && s.y===y)){
+          food = {x,y};
+          return;
+        }
+        if(++attempts>2000) return;
+      }
+    }
+
+    // Reset
+    function reset(){
+      computeColsRows();
+      snake = makeInitialSnake();
+      dir = {x:1,y:0};
+      nextDir = null;
+      score = 0;
+      scoreEl.textContent = score;
+      levelEl.textContent = computeLevel();
+      running = true;
+      particles = [];
+      prevPositions = JSON.parse(JSON.stringify(snake));
+      targetPositions = JSON.parse(JSON.stringify(snake));
+      moveProgress = 1;
+      placeFood();
+      scheduleTick();
+    }
+
+    function gameOver(){
+      running = false;
+      btnPause.textContent = 'Paused';
+      if(score>highscore){
+        highscore = score;
+        localStorage.setItem('snake_highscore', String(highscore));
+        highEl.textContent = highscore;
+      }
+      // overlay text
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.fillStyle = '#fff';
+      ctx.font = '28px system-ui,Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('Game Over — Press R to restart', canvas.width/2, canvas.height/2);
+    }
+
+    // Particles for eating effect
+    function spawnParticles(cx, cy, color){
+      const n = 18 + Math.floor(Math.random()*10);
+      for(let i=0;i<n;i++){
+        const ang = Math.random()*Math.PI*2;
+        const sp = 0.8 + Math.random()*2.8;
+        particles.push({x:cx,y:cy,vx:Math.cos(ang)*sp,vy:Math.sin(ang)*sp,life:30+Math.random()*40,age:0,size:2+Math.random()*3,color});
+      }
+    }
+
+    function drawParticles(){
+      for(let i=particles.length-1;i>=0;i--){
+        const p = particles[i];
+        p.x += p.vx; p.y += p.vy; p.vy += 0.06; p.age++;
+        const a = Math.max(0,1 - p.age / p.life);
+        if(a<=0){ particles.splice(i,1); continue; }
+        ctx.globalAlpha = a;
+        ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.arc(p.x,p.y,p.size,0,Math.PI*2); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // Helpers for drawing rounded segment
+    function roundRectFill(x,y,w,h,r,fillColor){
+      ctx.fillStyle = fillColor; ctx.beginPath();
+      ctx.moveTo(x+r,y);
+      ctx.arcTo(x+w,y,x+w,y+h,r);
+      ctx.arcTo(x+w,y+h,x,y+h,r);
+      ctx.arcTo(x,y+h,x,y,r);
+      ctx.arcTo(x,y,x+w,y,r);
+      ctx.closePath(); ctx.fill();
+    }
+
+    // Game tick: discrete movement step
+    let tickTimer = null;
+    function computeTickMs(){
+      // speed increases slightly as snake grows (shorter ms)
+      // baseTickMs from selector, reduce by factor of length
+      const base = Number(baseSpeedSelect.value) || baseTickMs;
+      const reduction = (snake.length - 3) * speedIncreasePerSegment; // ms to reduce
+      const ms = Math.max(minTickMs, base - reduction);
+      return Math.round(ms);
+    }
+
+    function scheduleTick(){
+      if(tickTimer) clearInterval(tickTimer);
+      if(!running) return;
+      const ms = computeTickMs();
+      tickTimer = setInterval(gameTick, ms);
+    }
+
+    function gameTick(){
+      if(!running) return;
+      // apply queued direction (no 180)
+      if(nextDir && (nextDir.x !== -dir.x || nextDir.y !== -dir.y)){
+        dir = nextDir;
+      }
+      nextDir = null;
+
+      // compute new head
+      const head = {x: snake[0].x + dir.x, y: snake[0].y + dir.y};
+
+      // collisions
+      if(head.x < 0 || head.x >= cols || head.y < 0 || head.y >= rows){
+        gameOver(); clearInterval(tickTimer); tickTimer = null; return;
+      }
+      if(snake.some(s => s.x===head.x && s.y===head.y)){
+        gameOver(); clearInterval(tickTimer); tickTimer = null; return;
+      }
+
+      // advance positions arrays for interpolation
+      prevPositions = JSON.parse(JSON.stringify(snake));
+      snake.unshift(head);
+
+      // food handling
+      if(food && head.x===food.x && head.y===food.y){
+        score += 1; scoreEl.textContent = score; levelEl.textContent = computeLevel();
+        const cx = food.x*gridSize + gridSize/2; const cy = food.y*gridSize + gridSize/2;
+        spawnParticles(cx,cy,getComputedStyle(document.documentElement).getPropertyValue('--food') || '#fb7185');
+        placeFood();
+        // speed will be recalculated on next schedule
+        scheduleTick();
+      } else {
+        // normal step: remove last
+        snake.pop();
+      }
+
+      // smooth target positions
+      targetPositions = JSON.parse(JSON.stringify(snake));
+      moveProgress = 0;
+    }
+
+    // Rendering loop
+    let lastFrame = performance.now();
+    function render(now){
+      const dt = now - lastFrame; lastFrame = now;
+      // progress moveProgress based on current tick interval
+      const currentTickMs = computeTickMs();
+      moveProgress += dt / currentTickMs;
+      if(moveProgress > 1) moveProgress = 1;
+
+      // background
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--board') || '#071126';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+
+      // optional grid lines subtle
+      ctx.strokeStyle = 'rgba(255,255,255,0.02)'; ctx.lineWidth = 1;
+      for(let i=0;i<cols;i++){ ctx.beginPath(); ctx.moveTo(i*gridSize,0); ctx.lineTo(i*gridSize,canvas.height); ctx.stroke(); }
+      for(let j=0;j<rows;j++){ ctx.beginPath(); ctx.moveTo(0,j*gridSize); ctx.lineTo(canvas.width,j*gridSize); ctx.stroke(); }
+
+      // draw food with pulse
+      if(food){
+        const t = Date.now()/160;
+        const pulse = 1 + Math.sin(t)/8;
+        const size = (gridSize-8)*pulse;
+        const fx = food.x*gridSize + (gridSize - size)/2;
+        const fy = food.y*gridSize + (gridSize - size)/2;
+        roundRectFill(fx, fy, size, size, 8, getComputedStyle(document.documentElement).getPropertyValue('--food') || '#fb7185');
+      }
+
+      // draw snake segments smoothly by interpolating positions
+      const segCount = targetPositions.length;
+      for(let i=0;i<segCount;i++){
+        const prev = prevPositions[i] || targetPositions[i];
+        const next = targetPositions[i];
+        const ix = lerp(prev.x, next.x, moveProgress);
+        const iy = lerp(prev.y, next.y, moveProgress);
+        // convert to pixel center
+        const cx = ix*gridSize + gridSize/2;
+        const cy = iy*gridSize + gridSize/2;
+
+        // body undulation: compute perpendicular offset based on index and progress
+        const wobble = Math.sin((i*0.6) + moveProgress*4) * (Math.max(0, (segCount - i))/60) * gridSize;
+        // get direction vector for segment to determine perpendicular
+        let vx = 0, vy = 0;
+        if(i===0){ // head: use dir
+          vx = dir.x; vy = dir.y;
+        } else {
+          const nx = targetPositions[i-1].x - targetPositions[i].x;
+          const ny = targetPositions[i-1].y - targetPositions[i].y;
+          const l = Math.hypot(nx,ny) || 1; vx = nx/l; vy = ny/l;
+        }
+        // perpendicular
+        const px = -vy, py = vx;
+        const ox = px * wobble; const oy = py * wobble;
+
+        // body color gradient
+        const bodyColor = i===0 ? (getComputedStyle(document.documentElement).getPropertyValue('--snake-head')||'#34d399') : (getComputedStyle(document.documentElement).getPropertyValue('--snake')||'#6ee7b7');
+
+        // draw circle segment with slight scaling for head
+        const size = i===0 ? gridSize*0.9 : gridSize*0.82;
+        ctx.beginPath(); ctx.fillStyle = bodyColor; ctx.ellipse(cx+ox, cy+oy, size/2, size/2, 0, 0, Math.PI*2); ctx.fill();
+
+        // head details: eyes and tongue
+        if(i===0){
+          // eyes
+          const eyeOff = Math.max(4, gridSize*0.16);
+          const hx = cx + ox; const hy = cy + oy;
+          // eye positions depend on heading
+          const ex = hx + (dir.x * eyeOff) + (-dir.y * eyeOff*0.6);
+          const ey = hy + (dir.y * eyeOff) + (dir.x * eyeOff*0.6);
+          const ex2 = hx + (dir.x * eyeOff) + (dir.y * eyeOff*0.6);
+          const ey2 = hy + (dir.y * eyeOff) + (-dir.x * eyeOff*0.6);
+          ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--snake-eye') || '#063b2b';
+          ctx.beginPath(); ctx.arc(ex, ey, Math.max(2, gridSize*0.08), 0, Math.PI*2); ctx.fill();
+          ctx.beginPath(); ctx.arc(ex2, ey2, Math.max(2, gridSize*0.08), 0, Math.PI*2); ctx.fill();
+
+          // simple tongue flick when just ate (use particles as indicator) - draw a small triangle in front
+          if(particles.length % 7 < 3){
+            ctx.fillStyle = '#ff5a7a';
+            ctx.beginPath();
+            const tx = hx + dir.x * (gridSize*0.55);
+            const ty = hy + dir.y * (gridSize*0.55);
+            ctx.moveTo(tx, ty);
+            ctx.lineTo(tx - dir.y*6, ty + dir.x*6);
+            ctx.lineTo(tx + dir.y*6, ty - dir.x*6);
+            ctx.closePath(); ctx.fill();
+          }
+        }
+      }
+
+      // particles
+      drawParticles();
+
+      // if running keep animating
+      if(running) requestAnimationFrame(render);
+    }
+
+    function lerp(a,b,t){ return a + (b-a)*t; }
+
+    // Input handlers
+    window.addEventListener('keydown', e => {
+      const k = e.key;
+      if(k === 'ArrowUp' || k.toLowerCase()==='w') nextDir = {x:0,y:-1};
+      if(k === 'ArrowDown' || k.toLowerCase()==='s') nextDir = {x:0,y:1};
+      if(k === 'ArrowLeft' || k.toLowerCase()==='a') nextDir = {x:-1,y:0};
+      if(k === 'ArrowRight' || k.toLowerCase()==='d') nextDir = {x:1,y:0};
+      if(k === ' '){ togglePause(); }
+      if(k.toLowerCase()==='r'){ reset(); }
+    });
+
+    // Touch buttons
+    document.getElementById('dpad').querySelectorAll('.btn-d').forEach(btn => {
+      btn.addEventListener('touchstart', ev => { ev.preventDefault(); const p = btn.dataset.dir.split(','); nextDir = {x:Number(p[0]), y:Number(p[1])}; });
+    });
+
+    // swipe on canvas
+    let t0 = null;
+    canvas.addEventListener('touchstart', e => { if(e.touches.length!==1) return; const t = e.touches[0]; t0 = {x:t.clientX, y:t.clientY}; }, {passive:true});
+    canvas.addEventListener('touchend', e => { if(!t0) return; const t = e.changedTouches[0]; const dx = t.clientX - t0.x; const dy = t.clientY - t0.y; const adx = Math.abs(dx), ady = Math.abs(dy); const min = 24; if(Math.max(adx,ady) > min){ if(adx>ady) nextDir = {x: dx>0?1:-1, y:0}; else nextDir = {x:0, y: dy>0?1:-1}; } t0 = null; }, {passive:true});
+
+    // UI buttons
+    btnPause.addEventListener('click', togglePause);
+    btnRestart.addEventListener('click', reset);
+    baseSpeedSelect.addEventListener('change', () => { scheduleTick(); });
+
+    function togglePause(){ running = !running; btnPause.textContent = running? 'Pause' : 'Paused'; if(running){ scheduleTick(); lastFrame = performance.now(); requestAnimationFrame(render); } else { if(tickTimer) clearInterval(tickTimer); if(tickTimer) tickTimer = null; } }
+
+    // Resize
+    window.addEventListener('resize', () => { computeColsRows(); reset(); });
+
+    // init
+    placeFood();
+    prevPositions = JSON.parse(JSON.stringify(snake));
+    targetPositions = JSON.parse(JSON.stringify(snake));
+    moveProgress = 1;
+    scheduleTick();
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
